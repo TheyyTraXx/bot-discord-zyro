@@ -589,16 +589,26 @@ client.on('interactionCreate', async (interaction) => {
       return interaction.reply({ content: 'AFK disabled. Your nickname has been restored.', ephemeral: true });
     }
 
-    // button: open ticket
-    if (interaction.isButton() && interaction.customId === 'open_ticket') {
+    // button: open ticket (buy / support desde el panel de /ticket setup)
+    if (interaction.isButton() && (interaction.customId === 'open_ticket_buy' || interaction.customId === 'open_ticket_support')) {
       await interaction.deferReply({ ephemeral: true });
+      const tipo = interaction.customId === 'open_ticket_buy' ? 'buy' : 'support';
       const user = interaction.user;
       const guild = interaction.guild;
-      const existing = guild.channels.cache.find(
-        (c) => c.parentId === TICKET_CATEGORY_ID && c.name === `ticket-${user.id}`
-      );
-      if (existing) {
-        return interaction.editReply({ content: `you already have an open ticket: <#${existing.id}>` });
+      // nombre del canal: ticket-<nombre del jugador>-<buy|support>. Discord solo
+      // permite minusculas, numeros, guiones y guion bajo (espacios -> guion).
+      const baseNombre = user.username
+        .toLowerCase()
+        .replace(/[^a-z0-9\-_]/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 24) || 'jugador';
+      let nombre = `ticket-${baseNombre}-${tipo}`;
+      // si ya existe un ticket con ese nombre (usuarios con el mismo nick), se desempata
+      let sufijo = 0;
+      while (guild.channels.cache.some((c) => c.parentId === TICKET_CATEGORY_ID && c.name === nombre)) {
+        sufijo += 1;
+        nombre = `ticket-${baseNombre}-${tipo}-${sufijo}`;
       }
       const adminRoles = guild.roles.cache.filter((r) => r.permissions.has(PermissionFlagsBits.Administrator));
       const overwrites = [
@@ -611,26 +621,38 @@ client.on('interactionCreate', async (interaction) => {
         overwrites.push({ id: r.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageMessages] });
       }
       const channel = await guild.channels.create({
-        name: `ticket-${user.id}`,
+        name: nombre,
         type: ChannelType.GuildText,
         parent: TICKET_CATEGORY_ID,
-        topic: `userId:${user.id}`,
+        topic: `userId:${user.id} type:${tipo}`,
         permissionOverwrites: overwrites,
       });
+      const tipoEs = tipo === 'buy' ? 'compra' : 'soporte';
       const openEmbed = new EmbedBuilder()
         .setTitle(`Ticket — ${user.username}`)
-        .setDescription(`Support will be with you shortly. <@&${WHITELIST_ROLE_ID}>`)
+        .setDescription(
+          `**English:** Support will be with you shortly. Explain your issue in as much detail as possible (what you bought, order/key, screenshots...). Fake tickets or tickets opened to bother the staff will result in a sanction.\n\n` +
+            `**Español:** En breve te atenderá el soporte. Explica tu problema con el máximo detalle (qué compraste, pedido/key, capturas...). Los tickets falsos o abiertos con la intención de molestar serán sancionados.\n\n<@&${WHITELIST_ROLE_ID}>`
+        )
         .addFields(
           { name: 'Opened by', value: `${user} (${user.id})`, inline: true },
+          { name: 'Type', value: tipoEs, inline: true },
           { name: 'Created', value: fmtDate(new Date()), inline: true },
+          { name: 'Priority', value: '⚪ sin asignar', inline: true },
         )
         .setColor(0x57F287);
       const btnRow = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('claim_ticket').setLabel('Claim').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId('close_ticket').setLabel('Close').setStyle(ButtonStyle.Danger),
       );
-      await channel.send({ content: `<@&${WHITELIST_ROLE_ID}>`, embeds: [openEmbed], components: [btnRow] });
+      const prioRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('ticket_prio_alta').setLabel('Alta').setStyle(ButtonStyle.Danger).setEmoji('🔴'),
+        new ButtonBuilder().setCustomId('ticket_prio_media').setLabel('Media').setStyle(ButtonStyle.Secondary).setEmoji('🟡'),
+        new ButtonBuilder().setCustomId('ticket_prio_baja').setLabel('Baja').setStyle(ButtonStyle.Success).setEmoji('🟢'),
+      );
+      await channel.send({ content: `<@&${WHITELIST_ROLE_ID}>`, embeds: [openEmbed], components: [btnRow, prioRow] });
       registerTicket(channel, user.id);
+      ticketPriority.set(channel.id, null);
       return interaction.editReply({ content: `ticket created: <#${channel.id}>` });
     }
 
