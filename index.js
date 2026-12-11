@@ -954,10 +954,8 @@ async function loginWithRetry(attempt = 1) {
 // token. Si otro despliegue ya esta conectado, este proceso se queda sirviendo
 // /health sin loguearse para no tirar al que ya funciona (se pelean y ninguno
 // queda arriba). Se desactiva con GUARD_URL='' si hace falta forzar el login.
-const GUARD_URL =
-  process.env.GUARD_URL !== undefined
-    ? process.env.GUARD_URL
-    : process.env.KEEP_ALIVE_URL || 'https://bot-de-discord-vf3x.onrender.com/health';
+// Opt-in: solo se revisa si se define GUARD_URL en el entorno.
+const GUARD_URL = process.env.GUARD_URL || '';
 
 async function otroInstanciaViva() {
   if (!GUARD_URL) return false;
