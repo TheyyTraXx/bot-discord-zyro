@@ -73,8 +73,6 @@ async function logBot(client, text) {
     console.error('logBot error:', e.message);
   }
 }
-const PREFIX = '!';
-
 // Buffer circular de consola: los ultimos mensajes se sirven en /health para
 // poder diagnosticar sin acceso a los logs del panel de Render.
 const logBuffer = [];
@@ -113,7 +111,7 @@ const client = new Client({
   ],
   // Sin esto el bot puede aparecer desconectado en Discord aunque el gateway
   // este arriba: la presencia solo se envia si se declara.
-  presence: { status: 'online', activities: [{ name: '!help', type: 0 }] },
+  presence: { status: 'online', activities: [{ name: 'SytherWare', type: 3 }] },
 });
 
 // ---------- diagnostico del gateway ----------
@@ -138,9 +136,6 @@ client.on('shardResume', (id) => console.log(`[gateway] shard ${id} sesion reanu
 // ---------- shared state ----------
 const warnings = new Map();
 const claimedBy = new Map();
-const afkState = new Map(); // userId -> { mentioners: Set, originalNick: string|null }
-const afkDmMessages = new Map(); // userId -> dm message id
-const afkGuilds = new Map(); // userId -> guildId
 const boostCounter = new Map(); // userId -> cuantos boosts ha puesto (estimado)
 const BOOSTER_ROLE_ID = '1489377578732228730';
 const boostRoleGiven = new Set(); // userIds a los que el bot dio el rol
@@ -168,6 +163,10 @@ function containsLink(text) {
     /discord\.com\/invite/, /dsc\.gg/, /bit\.ly/, /tinyurl\.com/, /t\.co\//,
     /goo\.gl/, /ow\.ly/, /is\.gd/, /cutt\.ly/, /rb\.gy/, /shorturl\.at/,
     /linktr\.ee/, /telegram\.me/, /t\.me\//,
+    // enlaces "sin http": la gente escribe .gg/MFKFk y es un enlace igual
+    /\.\s*gg\s*\/\s*[a-z0-9]+/,
+    /(?:^|\s)gg\s*\/\s*[a-z0-9]{4,}/,
+    /[a-z0-9-]+\.(?:gg|gq|ml|tk|cf)\/[a-z0-9]+/,
   ];
   for (const p of patterns) if (p.test(t) || p.test(norm)) return true;
   const domainRegex = /\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.[a-z]{2,6}(?:\/\S*)?/i;
@@ -175,11 +174,16 @@ function containsLink(text) {
   return false;
 }
 
+// enlaces de regalo de discord (discord.gift/xxxx): se permiten, no se aísla
+function isGiftLink(text) {
+  return /discord\.gift\/[a-z0-9]+/i.test(String(text || ''));
+}
+
 function fmtDate(d) {
   return d.toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' });
 }
 
-const ctx = { isAdmin, hasAdminPerm, staffRoleId: WHITELIST_ROLE_ID, containsLink, warnings, claimedBy, afkState, afkDmMessages, afkGuilds, fmtDate, client, logBot, antiBotChannels, saveAntiBotChannels, ticketPriority };
+const ctx = { isAdmin, hasAdminPerm, staffRoleId: WHITELIST_ROLE_ID, containsLink, warnings, claimedBy, fmtDate, client, logBot, antiBotChannels, saveAntiBotChannels, ticketPriority };
 
 async function assignVerifiedRole(member, reason = 'auto verified role on join', notify = true) {
   const guild = member.guild;
@@ -257,8 +261,8 @@ async function backfillVerifiedRole(client) {
 }
 
 // ---------- load commands ----------
+// Solo comandos slash: los de prefijo (!) estan eliminados.
 const commands = new Map();
-const prefixCommands = new Map();
 const slashCommands = [];
 
 const commandsPath = path.join(__dirname, 'commands');
@@ -269,25 +273,10 @@ if (fs.existsSync(commandsPath)) {
     if (cmd.type === 'slash') {
       slashCommands.push(cmd);
       commands.set(cmd.name, cmd);
-    } else {
-      prefixCommands.set(cmd.name, cmd);
-      if (cmd.aliases) cmd.aliases.forEach((a) => prefixCommands.set(a, cmd));
-      // comando hibrido: tambien se registra como slash
-      if (cmd.slash) {
-        const slashData = { name: cmd.slash.name, description: cmd.slash.description };
-        if (cmd.slash.options) slashData.options = cmd.slash.options;
-        slashCommands.push({
-          name: cmd.slash.name,
-          data: slashData,
-          executeSlash: cmd.executeSlash,
-          hybrid: cmd,
-        });
-      }
     }
-    console.log(`loaded command: ${cmd.name} (${cmd.type}${cmd.slash ? ' +slash' : ''})`);
+    console.log(`loaded command: ${cmd.name} (${cmd.type})`);
   }
 }
-ctx.prefixCommands = prefixCommands;
 ctx.slashCommands = slashCommands;
 
 // ---------- ready ----------
@@ -507,12 +496,6 @@ client.on('interactionCreate', async (interaction) => {
         await ctx.logBot(client, `Slash command /${interaction.commandName} used by ${interaction.user.tag} (${interaction.user.id}) in #${interaction.channel?.name || 'dm'}`);
         return cmd.execute(interaction, ctx);
       }
-      // comando hibrido (existe como prefijo y como slash)
-      const hybrid = slashCommands.find((c) => c.hybrid && c.name === interaction.commandName);
-      if (hybrid) {
-        await ctx.logBot(client, `Slash command /${interaction.commandName} used by ${interaction.user.tag} (${interaction.user.id}) in #${interaction.channel?.name || 'dm'}`);
-        return hybrid.hybrid.executeSlash(interaction, ctx);
-      }
     }
 
     // botones de prioridad del ticket (alta/media/baja)
@@ -546,45 +529,6 @@ client.on('interactionCreate', async (interaction) => {
         .setDescription(`${icono} Prioridad: **${prioridad.toUpperCase()}** — puesta por ${interaction.user}.`)
         .setColor({ alta: 0xED4245, media: 0xFEE75C, baja: 0x57F287 }[prioridad] || 0x5865F2);
       return interaction.reply({ embeds: [embed] });
-    }
-
-    // afk toggle buttons
-    if (interaction.isButton() && (interaction.customId === 'afk_enable' || interaction.customId === 'afk_disable')) {
-      const guildId = ctx.afkGuilds.get(interaction.user.id);
-      if (interaction.customId === 'afk_enable') {
-        ctx.afkState.set(interaction.user.id, { mentioners: new Set(), originalNick: null });
-        // change nickname to append @afk
-        if (guildId) {
-          try {
-            const guild = await client.guilds.fetch(guildId);
-            const member = await guild.members.fetch(interaction.user.id);
-            if (member.manageable) {
-              const original = member.nickname; // null if no custom nick
-              ctx.afkState.get(interaction.user.id).originalNick = original;
-              const base = original || member.user.username;
-              await member.setNickname(`${base} @afk`.slice(0, 32), 'afk enabled');
-            }
-          } catch (err) {
-            console.error('afk nickname set failed:', err.message);
-          }
-        }
-        return interaction.reply({ content: 'AFK enabled. Anyone who mentions you will be warned; repeated mentions will be muted. Your nickname has been updated.', ephemeral: true });
-      }
-      // disable
-      const state = ctx.afkState.get(interaction.user.id);
-      if (guildId) {
-        try {
-          const guild = await client.guilds.fetch(guildId);
-          const member = await guild.members.fetch(interaction.user.id);
-          if (member.manageable) {
-            await member.setNickname(state?.originalNick ?? null, 'afk disabled');
-          }
-        } catch (err) {
-          console.error('afk nickname revert failed:', err.message);
-        }
-      }
-      ctx.afkState.delete(interaction.user.id);
-      return interaction.reply({ content: 'AFK disabled. Your nickname has been restored.', ephemeral: true });
     }
 
     // button: open ticket (buy / support desde el panel de /ticket setup)
@@ -749,73 +693,27 @@ client.on('messageCreate', async (msg) => {
     return;
   }
 
-  // afk: auto-disable when the afk user speaks
-  if (ctx.afkState.has(msg.author.id) && msg.content && !msg.content.startsWith(PREFIX)) {
-    const state = ctx.afkState.get(msg.author.id);
-    const guildId = ctx.afkGuilds.get(msg.author.id);
-    if (guildId) {
-      try {
-        const guild = await client.guilds.fetch(guildId);
-        const member = await guild.members.fetch(msg.author.id);
-        if (member.manageable) await member.setNickname(state?.originalNick ?? null, 'afk auto-disabled');
-      } catch {}
-    }
-    ctx.afkState.delete(msg.author.id);
-    try { await msg.reply({ content: 'AFK disabled (you sent a message).', ephemeral: true }); } catch {}
-  }
-
-  // afk: warn/mute on mention
-  if (msg.mentions.users.size > 0) {
-    for (const [mentionedId] of msg.mentions.users) {
-      const afk = ctx.afkState.get(mentionedId);
-      if (!afk || mentionedId === msg.author.id) continue;
-      if (ctx.isAdmin(member) || hasAdminPerm(member)) continue;
-      const generic = 'This user is currently AFK. Please do not mention them.';
-      if (afk.mentioners.has(msg.author.id)) {
-        try {
-          await member.timeout(60000, 'afk mention repeat');
-          try { await msg.author.send('you have been muted for 60 seconds for repeatedly mentioning an AFK user.'); } catch {}
-        } catch (err) {
-          console.error('afk mute failed:', err.message);
-        }
-      } else {
-        afk.mentioners.add(msg.author.id);
-        try { await msg.author.send(generic); } catch {
-          const m = await msg.channel.send(`${msg.author}, ${generic}`).catch(() => null);
-          if (m) setTimeout(() => m.delete().catch(() => {}), 5000);
-        }
-      }
-    }
-  }
-
-  // anti-link filter
-  if (member && !isAdmin(member) && !hasAdminPerm(member) && containsLink(msg.content)) {
+  // anti-link: enlaces de invitación/redirección -> borrar y aislar 60 s.
+  // En los tickets NO se filtra (se permite adjuntar archivos y mandar capturas),
+  // y los enlaces de regalo (discord.gift/...) no se aíslan.
+  if (
+    msg.channel.parentId !== TICKET_CATEGORY_ID &&
+    member && !isAdmin(member) && !hasAdminPerm(member) &&
+    !isGiftLink(msg.content) &&
+    containsLink(msg.content)
+  ) {
     try { await msg.delete(); } catch {}
-    const warnText = 'your message was removed for containing a link. repeated offences result in a 60 second mute.';
+    try { await member.timeout(60000, 'auto-mute: enlace de invitación/redirección'); } catch (err) { console.error('mute failed:', err.message); }
+    const warnText = 'your message was removed for containing an invite/redirect link and you were isolated for 60 seconds.';
     try { await msg.author.send(warnText); }
     catch {
       const m = await msg.channel.send(`${msg.author}, ${warnText}`).catch(() => null);
       if (m) setTimeout(() => m.delete().catch(() => {}), 5000);
     }
-    const current = warnings.get(msg.author.id) || 0;
-    const newCount = current + 1;
-    if (newCount >= 2) {
-      try {
-        await member.timeout(60000, 'auto-mute: link warnings');
-        warnings.delete(msg.author.id);
-        const muteText = 'you have been muted for 60 seconds due to repeated link warnings.';
-        try { await msg.author.send(muteText); }
-        catch {
-          const m = await msg.channel.send(`${msg.author}, ${muteText}`).catch(() => null);
-          if (m) setTimeout(() => m.delete().catch(() => {}), 5000);
-        }
-      } catch (err) {
-        console.error('mute failed:', err.message);
-        warnings.set(msg.author.id, newCount);
-      }
-    } else {
-      warnings.set(msg.author.id, newCount);
-    }
+    await logBot(
+      client,
+      `🔗 **Anti-link** — ${msg.author.tag} (${msg.author.id}) en #${msg.channel.name}: mensaje borrado + 60s de aislamiento.\nContenido: ${(msg.content || '(solo embeds/archivos)').slice(0, 300)}`
+    );
     return;
   }
 
@@ -850,13 +748,6 @@ client.on('messageCreate', async (msg) => {
     } catch (err) {
       console.error('opencode promo send failed:', err.message);
     }
-  }
-  const args = msg.content.slice(PREFIX.length).trim().split(/\s+/);
-  const cmdName = (args.shift() || '').toLowerCase();
-  const cmd = prefixCommands.get(cmdName);
-  if (cmd) {
-    await ctx.logBot(client, `Prefix command !${cmdName} used by ${msg.author.tag} (${msg.author.id}) in #${msg.channel.name}`);
-    await cmd.execute(msg, args, ctx);
   }
 });
 

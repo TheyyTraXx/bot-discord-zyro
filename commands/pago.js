@@ -1,100 +1,95 @@
 const { EmbedBuilder } = require('discord.js');
 
-const SUPPORT_CHANNEL_ID = '1447234427083161810';
+const TICKET_CATEGORY_ID = '1455370729020199033';
+const LOG_CHANNEL_ID = '1517588518249955479';
 
-const METHODS = [
-  { emoji: '💳', name: 'PayPal' },
-  { emoji: '🪙', name: 'Crypto' },
-  { emoji: '🧾', name: 'Paysafecard' },
-  { emoji: '📱', name: 'Bizum' },
+// metodos de pago disponibles en /pago (la tercera es placeholder: se cambia cuando toque)
+const METODOS = [
+  { name: 'PayPal', emoji: '💳' },
+  { name: 'Crypto USDT', emoji: '🪙' },
+  { name: 'Otro', emoji: '❓' },
 ];
-
-// metodos pausados: se muestran tachados con el aviso y el simbolo de prohibido
-const DISABLED = [];
-
-function methodLines() {
-  return METHODS.map((m) => `${m.emoji} **${m.name}**`).join('\n');
-}
-
-function disabledLinesEs() {
-  return DISABLED.map((m) => `🚫 ${m.emoji} ~~**${m.name}**~~ — *NO disponible temporalmente*`).join('\n');
-}
-
-function disabledLinesEn() {
-  return DISABLED.map((m) => `🚫 ${m.emoji} ~~**${m.name}**~~ — *NOT available temporarily*`).join('\n');
-}
-
-const ES = [
-  '**Selecciona el método de pago que prefieras.**',
-  '',
-  methodLines(),
-  '',
-  disabledLinesEs(),
-  '',
-  'Escribe aquí el método y te pasamos los datos: `!paypal <6/15/35>`, `!crypto` o `!bizum <6/12/35>`.',
-  '',
-  '> ⚠️ Nunca compartas tu clave ni datos de tu cuenta. Solo pedimos el pago.',
-  '> 🔒 El staff **nunca** te escribirá por privado para pedirte pago. Todo se gestiona en este ticket.',
-].join('\n');
-
-const EN = [
-  '**Choose the payment method you prefer.**',
-  '',
-  methodLines(),
-  '',
-  disabledLinesEn(),
-  '',
-  'Tell us here which one you want and we will send you the details: `!paypal <6/15/35>`, `!crypto` or `!bizum <6/12/35>`.',
-  '',
-  '> ⚠️ Never share your key or account details. We only ask for the payment.',
-  '> 🔒 Staff will **never** DM you asking for payment. Everything is handled in this ticket.',
-].join('\n');
 
 module.exports = {
   name: 'pago',
-  aliases: ['pay', 'payment', 'pagos', 'payments'],
-  type: 'prefix',
-  description: 'show the available payment methods to the ticket owner',
-  async execute(msg, args, ctx) {
-    if (!ctx.isAdmin(msg.member)) {
-      try { await msg.delete(); } catch {}
-      const m = await msg.channel.send('no permission.').catch(() => null);
-      if (m) setTimeout(() => m.delete().catch(() => {}), 4000);
-      return;
+  type: 'slash',
+  data: {
+    name: 'pago',
+    description: 'declara un pago en este ticket (método + cantidad)',
+    options: [
+      {
+        name: 'metodo',
+        description: 'método con el que pagaste',
+        type: 3, // string
+        required: true,
+        choices: METODOS.map((m) => ({ name: `${m.emoji} ${m.name}`, value: m.name })),
+      },
+      {
+        name: 'cantidad',
+        description: 'cantidad pagada (ej. 15€, 35 EUR, 20 USDT...)',
+        type: 3, // string
+        required: true,
+        maxLength: 50,
+      },
+    ],
+  },
+  async execute(interaction, ctx) {
+    const channel = interaction.channel;
+    if (!channel || channel.parentId !== TICKET_CATEGORY_ID) {
+      return interaction.reply({
+        content: '⚠️ este comando solo funciona dentro de un ticket (categoría <#' + TICKET_CATEGORY_ID + '>).',
+        ephemeral: true,
+      });
     }
 
-    try { await msg.delete(); } catch {}
+    await interaction.deferReply({ ephemeral: true });
 
-    // dueño del ticket desde el topic del canal (userId:123)
-    const ownerId = (msg.channel.topic || '').match(/userId:(\d+)/)?.[1] || null;
-    const mention = ownerId ? `<@${ownerId}>` : '';
+    const metodo = interaction.options.getString('metodo');
+    const cantidad = interaction.options.getString('cantidad').trim();
+    const owner = (channel.topic || '').match(/userId:(\d+)/)?.[1];
 
-    const embedEs = new EmbedBuilder()
-      .setTitle('💳 Métodos de pago')
-      .setDescription(ES)
-      .setColor(0x57F287);
+    const emoji = (METODOS.find((m) => m.name === metodo) || {}).emoji || '💰';
+    const embed = new EmbedBuilder()
+      .setTitle(`${emoji} Pago declarado — ${metodo}`)
+      .setDescription(
+        `**English:** ${interaction.user} declared a payment of **${cantidad}** via **${metodo}**. Staff, please verify it.\n\n` +
+          `**Español:** ${interaction.user} ha declarado un pago de **${cantidad}** por **${metodo}**. Staff, verificarlo, por favor.`
+      )
+      .addFields(
+        { name: 'Método', value: `${emoji} ${metodo}`, inline: true },
+        { name: 'Cantidad', value: `**${cantidad}**`, inline: true },
+        { name: 'Pagado por', value: `${interaction.user}`, inline: true },
+      )
+      .setColor(0x57F287)
+      .setTimestamp();
 
-    const embedEn = new EmbedBuilder()
-      .setTitle('💳 Payment methods')
-      .setDescription(EN)
-      .setColor(0x5865F2);
+    // se etiqueta a quien abrio el ticket (dueño del canal)
+    const content = owner
+      ? `<@${owner}> 💰 pago declarado por ${interaction.user}: **${cantidad}** vía **${metodo}**`
+      : `💰 pago declarado por ${interaction.user}: **${cantidad}** vía **${metodo}**`;
 
-    const content = ownerId
-      ? `${mention} aquí tienes los métodos de pago disponibles 👇`
-      : 'aquí tienes los métodos de pago disponibles 👇';
-
-    const sent = await msg.channel
-      .send({ content, embeds: [embedEs, embedEn], allowedMentions: { users: ownerId ? [ownerId] : [] } })
-      .catch(() => null);
+    const sent = await channel
+      .send({
+        content,
+        embeds: [embed],
+        allowedMentions: { users: owner ? [owner] : [] },
+      })
+      .catch((err) => null);
 
     if (!sent) {
-      await ctx.logBot(msg.client, `!pago failed to send in #${msg.channel.name}`);
-      return;
+      return interaction.editReply({ content: `⚠️ no pude publicar el pago en el ticket (código ${err?.code ?? '?'}).` });
     }
 
-    await ctx.logBot(
-      msg.client,
-      `!pago sent by ${msg.author.tag} (${msg.author.id}) in #${msg.channel.name}${ownerId ? ` -> ping <@${ownerId}>` : ' (sin dueño en el topic)'}`
-    );
+    await interaction.editReply({ content: '✅ pago publicado en el ticket.' });
+
+    const logChannel = await interaction.client.channels.fetch(LOG_CHANNEL_ID).catch(() => null);
+    if (logChannel) {
+      await logChannel
+        .send({
+          content: `💰 /pago — ${interaction.user.tag} (${interaction.user.id}) declaró **${cantidad}** por **${metodo}** en #${channel.name}${owner ? ` (ticket de <@${owner}>)` : ''}`,
+          allowedMentions: { users: owner ? [owner] : [] },
+        })
+        .catch(() => {});
+    }
   },
 };
