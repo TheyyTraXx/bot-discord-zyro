@@ -99,9 +99,7 @@ client.on('shardDisconnect', (event, id) => {
   gwDiag.close = event && event.code ? `${event.code} ${event.reason || ''}`.trim() : 'sin code';
   console.warn(`[gateway] shard ${id} desconectado (code ${event && event.code}); discord.js reintentara`);
 });
-client.on('debug', (m) => {
-  if (/gateway|shard|heartbeat|ready|identify|zlib|websocket|connect|socket|clos|err/i.test(m)) console.log('[dbg]', m);
-});
+client.on('debug', (m) => console.log('[dbg]', String(m).split('\n')[0].slice(0, 160)));
 client.on('shardReconnecting', (id) => {
   gwDiag.reconnect += 1;
   console.log(`[gateway] shard ${id} reconectando`);
@@ -966,8 +964,10 @@ async function loginWithRetry(attempt = 1) {
     console.error('[login] falta la variable de entorno TOKEN');
     process.exit(1);
   }
+  console.log(`[login] intento ${attempt}: arrancando login (token len ${String(process.env.TOKEN).length})`);
+  const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('login timeout 45s')), 45000));
   try {
-    await client.login(process.env.TOKEN);
+    await Promise.race([client.login(process.env.TOKEN), timeout]);
     console.log(`[login] conectado como ${client.user.tag}`);
   } catch (err) {
     gwDiag.loginError = err.message;
