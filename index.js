@@ -967,6 +967,9 @@ app.get('/health', (req, res) =>
     uptime: process.uptime(),
     ping: Math.round(client.ws.ping),
     guilds: client.guilds.cache.size,
+    rev: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7),
+    start: new Date(Date.now() - process.uptime() * 1000).toISOString(),
+    ws: client.ws.status,
     autoping: {
       url: KEEP_ALIVE_URL,
       cadaMin: KEEP_ALIVE_INTERVAL / 60000,
