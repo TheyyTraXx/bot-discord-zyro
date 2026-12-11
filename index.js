@@ -16,7 +16,6 @@ const {
   ApplicationCommandPermissionType,
 } = require('discord.js');
 const express = require('express');
-const { startStatusLoop } = require('./status');
 const { startTicketInactivity, trackMessage, registerTicket, closeTicketsOfLeaver } = require('./tickets');
 const antiraid = require('./antiraid');
 const roletemp = require('./roletemp');
@@ -359,7 +358,6 @@ client.once('ready', async () => {
   // Rol automatico al entrar DESACTIVADO: no se asigna el rol verificado ni
   // se rellena a los que ya estaban. Las funciones siguen abajo por si se
   // quiere reactivar, pero no se llaman.
-  startStatusLoop(client);
   startTicketInactivity(client, WHITELIST_ROLE_ID);
   roletemp.startLoop(client, logBot);
 });
@@ -673,36 +671,11 @@ client.on('interactionCreate', async (interaction) => {
       return interaction.reply({ embeds: [embed] });
     }
 
-    // button: close (open modal)
+    // button: close -> cierra al instante y borra el canal (sin modal ni confirmacion)
     if (interaction.isButton() && interaction.customId === 'close_ticket') {
       if (!isAdmin(interaction.member)) {
         return interaction.reply({ content: 'Only administrators can close the ticket.', ephemeral: true });
       }
-      const modal = new ModalBuilder()
-        .setCustomId('close_reason_modal')
-        .setTitle('Close Ticket')
-        .addComponents(
-          new ActionRowBuilder().addComponents(
-            new TextInputBuilder()
-              .setCustomId('reason')
-              .setLabel('Reason for closing')
-              .setStyle(TextInputStyle.Paragraph)
-              .setRequired(true)
-              .setMinLength(1)
-              .setMaxLength(1000)
-          )
-        );
-      return interaction.showModal(modal);
-    }
-
-    // modal: close reason
-    if (interaction.isModalSubmit() && interaction.customId === 'close_reason_modal') {
-      if (!isAdmin(interaction.member)) {
-        return interaction.reply({ content: 'Only administrators can close the ticket.', ephemeral: true });
-      }
-      const reason = interaction.fields.getTextInputValue('reason').trim();
-      if (!reason) return interaction.reply({ content: 'a reason is required.', ephemeral: true });
-
       await interaction.deferReply({ ephemeral: true });
       const channel = interaction.channel;
       const userId = (channel.topic || '').match(/userId:(\d+)/)?.[1];
@@ -721,7 +694,7 @@ client.on('interactionCreate', async (interaction) => {
             { name: 'Claimed by', value: claimedBy.has(channel.id) ? `<@${claimedBy.get(channel.id)}>` : 'not claimed', inline: true },
             { name: 'Created', value: fmtDate(createdAt), inline: true },
             { name: 'Closed', value: fmtDate(closedAt), inline: true },
-            { name: 'Reason', value: reason },
+            { name: 'Reason', value: 'cerrado desde el boton Close', inline: false },
           )
           .setColor(0xED4245)
           .setTimestamp(closedAt);
