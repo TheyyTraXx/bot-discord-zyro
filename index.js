@@ -1053,6 +1053,46 @@ app.get('/health', (req, res) =>
     },
   })
 );
+// diagnostico de red desde dentro del contenedor: DNS, TCP y HTTPS contra
+// discord.com, con tiempos. Sirve para ver donde se cuelga el login sin shell.
+app.get('/nettest', async (req, res) => {
+  const out = {};
+  const t0 = Date.now();
+  // DNS
+  try {
+    const dns = require('dns').promises;
+    const addrs = await dns.lookup('discord.com', { all: true });
+    out.dns = { ok: true, ms: Date.now() - t0, addrs: addrs.map(a => a.address) };
+  } catch (e) { out.dns = { ok: false, ms: Date.now() - t0, err: e.message }; }
+  // TCP 443
+  const t1 = Date.now();
+  try {
+    await new Promise((ok, fail) => {
+      const net = require('net');
+      const s = net.connect(443, 'gateway.discord.gg');
+      s.setTimeout(8000);
+      s.once('connect', () => { s.destroy(); ok(); });
+      s.once('timeout', () => { s.destroy(); fail(new Error('tcp timeout 8s')); });
+      s.once('error', fail);
+    });
+    out.tcp = { ok: true, ms: Date.now() - t1 };
+  } catch (e) { out.tcp = { ok: false, ms: Date.now() - t1, err: e.message }; }
+  // HTTPS fetch (lo mismo que cuelga en el login)
+  const t2 = Date.now();
+  try {
+    const r = await fetch('https://discord.com/api/v10/gateway', { signal: AbortSignal.timeout(10000) });
+    out.fetch = { ok: r.ok, status: r.status, ms: Date.now() - t2, body: await r.text() };
+  } catch (e) { out.fetch = { ok: false, ms: Date.now() - t2, err: e.message }; }
+  // HTTPS via undici Agent directo (descarta interceptores de fetch)
+  const t3 = Date.now();
+  try {
+    const { request } = require('undici');
+    const r2 = await request('https://discord.com/api/v10/gateway', { signal: AbortSignal.timeout(10000) });
+    const body = await r2.body.text();
+    out.undici = { ok: true, status: r2.statusCode, ms: Date.now() - t3, body };
+  } catch (e) { out.undici = { ok: false, ms: Date.now() - t3, err: e.message }; }
+  res.status(200).json(out);
+});
 const httpServer = app.listen(PORT, () => console.log(`health server on ${PORT}`));
 httpServer.on('error', (err) => console.error('[http] error:', err.message));
 
