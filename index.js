@@ -71,11 +71,21 @@ const client = new Client({
 });
 
 // ---------- diagnostico del gateway ----------
-client.on('error', (err) => console.error('[gateway] error:', err.message));
-client.on('shardDisconnect', (event, id) =>
-  console.warn(`[gateway] shard ${id} desconectado (code ${event && event.code}); discord.js reintentara`)
-);
-client.on('shardReconnecting', (id) => console.log(`[gateway] shard ${id} reconectando`));
+// Se guarda el ultimo fallo en memoria para poder verlo desde /health sin
+// depender de los logs del panel.
+const gwDiag = { error: null, close: null, reconnect: 0 };
+client.on('error', (err) => {
+  gwDiag.error = err.message;
+  console.error('[gateway] error:', err.message);
+});
+client.on('shardDisconnect', (event, id) => {
+  gwDiag.close = event && event.code ? `${event.code} ${event.reason || ''}`.trim() : 'sin code';
+  console.warn(`[gateway] shard ${id} desconectado (code ${event && event.code}); discord.js reintentara`);
+});
+client.on('shardReconnecting', (id) => {
+  gwDiag.reconnect += 1;
+  console.log(`[gateway] shard ${id} reconectando`);
+});
 client.on('shardResume', (id) => console.log(`[gateway] shard ${id} sesion reanudada`));
 
 // ---------- shared state ----------
@@ -994,6 +1004,7 @@ app.get('/health', (req, res) =>
     rev: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7),
     start: new Date(Date.now() - process.uptime() * 1000).toISOString(),
     ws: client.ws.status,
+    gw: gwDiag,
     autoping: {
       url: KEEP_ALIVE_URL,
       cadaMin: KEEP_ALIVE_INTERVAL / 60000,
