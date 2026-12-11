@@ -111,7 +111,8 @@ const client = new Client({
   ],
   // Sin esto el bot puede aparecer desconectado en Discord aunque el gateway
   // este arriba: la presencia solo se envia si se declara.
-  presence: { status: 'online', activities: [{ name: 'SytherWare', type: 3 }] },
+  // presencia: "Jugando a Cheating Rob Run RAGE!" (type 0 = Playing)
+  presence: { status: 'online', activities: [{ name: 'Cheating Rob Run RAGE!', type: 0 }] },
 });
 
 // ---------- diagnostico del gateway ----------
