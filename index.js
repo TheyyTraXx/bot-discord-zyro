@@ -18,13 +18,9 @@ const {
 const express = require('express');
 const { startStatusLoop } = require('./status');
 const { startTicketInactivity, trackMessage, registerTicket, closeTicketsOfLeaver } = require('./tickets');
-const giveaway = require('./giveaway');
 const antiraid = require('./antiraid');
-const levels = require('./levels');
 const roletemp = require('./roletemp');
 const keyroles = require('./keyroles');
-const pwf = require('./pwf');
-const keylog = require('./keylog');
 
 // ---------- resiliencia del proceso ----------
 // En Render, si Node muere el bot queda offline hasta el siguiente arranque.
@@ -41,7 +37,26 @@ const VERIFIED_BACKFILL_WINDOW_MS = 24 * 60 * 60 * 1000;
 const WHITELIST_ROLE_ID = '1447233219215753310';
 const TICKET_CATEGORY_ID = '1455370729020199033';
 const LOG_CHANNEL_ID = '1517588518249955479';
+// Canales anti-bot (trampa: quien escribe, mensaje borrado + mute 10 min).
+// Se gestionan con /antibot setup y /antibot off y se persisten en antibot.json
+// para que sobrevivan a reinicios. El canal trampa original queda siempre.
 const ANTI_BOT_CHANNEL_ID = '1561728141808893962';
+const ANTIBOT_FILE = path.join(__dirname, 'antibot.json');
+const antiBotChannels = new Set([ANTI_BOT_CHANNEL_ID]);
+try {
+  if (fs.existsSync(ANTIBOT_FILE)) {
+    for (const id of JSON.parse(fs.readFileSync(ANTIBOT_FILE, 'utf8'))) antiBotChannels.add(id);
+  }
+} catch (err) {
+  console.error('[antibot] no pude cargar antibot.json:', err.message);
+}
+function saveAntiBotChannels() {
+  try { fs.writeFileSync(ANTIBOT_FILE, JSON.stringify([...antiBotChannels], null, 2)); } catch (err) {
+    console.error('[antibot] no pude guardar antibot.json:', err.message);
+  }
+}
+// prioridades de ticket: el orden se guarda por canal para /health y logs
+const ticketPriority = new Map(); // channelId -> 'alta' | 'media' | 'baja'
 async function logBot(client, text) {
   try {
     const ch = await client.channels.fetch(LOG_CHANNEL_ID).catch((e) => {
@@ -165,7 +180,7 @@ function fmtDate(d) {
   return d.toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' });
 }
 
-const ctx = { isAdmin, hasAdminPerm, staffRoleId: WHITELIST_ROLE_ID, containsLink, warnings, claimedBy, afkState, afkDmMessages, afkGuilds, fmtDate, client, logBot };
+const ctx = { isAdmin, hasAdminPerm, staffRoleId: WHITELIST_ROLE_ID, containsLink, warnings, claimedBy, afkState, afkDmMessages, afkGuilds, fmtDate, client, logBot, antiBotChannels, saveAntiBotChannels, ticketPriority };
 
 async function assignVerifiedRole(member, reason = 'auto verified role on join', notify = true) {
   const guild = member.guild;
@@ -284,7 +299,6 @@ client.once('ready', async () => {
   // Kick members...) y el rol de soporte no los tiene, asi que Discord se los
   // ocultaba. La visibilidad se ajusta por servidor y por ROL con overwrites
   // (ver el bucle de guild.commands.permissions.set mas abajo).
-  const PUBLIC_COMMANDS = new Set(['ask', 'level', 'leveltop']);
   const buildPayload = (c) => ({ ...c.data, dmPermission: false });
 
   // Los comandos se registran SOLO por servidor (bucle de abajo). Antes se
@@ -308,7 +322,6 @@ client.once('ready', async () => {
       // siempre porque Discord ignora los overwrites para quien tiene Admin.
       const registered = await guild.commands.fetch();
       for (const cmd of registered.values()) {
-        if (PUBLIC_COMMANDS.has(cmd.name)) continue;
         await guild.commands.permissions
           .set({
             command: cmd.id,
@@ -348,8 +361,6 @@ client.once('ready', async () => {
   // quiere reactivar, pero no se llaman.
   startStatusLoop(client);
   startTicketInactivity(client, WHITELIST_ROLE_ID);
-  giveaway.startLoop(client);
-  levels.init();
   roletemp.startLoop(client, logBot);
 });
 
@@ -506,83 +517,37 @@ client.on('interactionCreate', async (interaction) => {
       }
     }
 
-    // /key crear -> elegir el usuario que recibe el rol buyer
-    // keyuser:<interactionId>  = key recien creada (se busca a quien pertenece)
-    // keyuse:<KEY>             = key ya existente (/key asignar)
-    if (interaction.isUserSelectMenu() && (interaction.customId.startsWith('keyuser:') || interaction.customId.startsWith('keyuse:'))) {
-      if (!isAdmin(interaction.member) && !hasAdminPerm(interaction.member)) {
-        return interaction.reply({ content: 'no permission.', ephemeral: true }).catch(() => {});
+    // botones de prioridad del ticket (alta/media/baja)
+    if (interaction.isButton() && interaction.customId.startsWith('ticket_prio_')) {
+      if (!isAdmin(interaction.member)) {
+        return interaction.reply({ content: 'Only staff can set the ticket priority.', ephemeral: true });
       }
-      const [, tipo, valor] = interaction.customId.split(':');
-      const user = interaction.users.first();
-      if (!user) return interaction.update({ content: 'no elegiste a nadie.', components: [] }).catch(() => {});
-      await interaction.deferUpdate().catch(() => {});
+      const prioridad = interaction.customId.split('_')[2]; // alta | media | baja
+      const channel = interaction.channel;
+      ticketPriority.set(channel.id, prioridad);
 
-      let keys = [];
-      if (tipo === 'keyuse') {
-        keys = [valor];
-      } else {
-        // recupera las keys del embed original (bloque de codigo con una key por linea)
-        const msg = interaction.message;
-        const bloque = (msg.embeds[0]?.data?.description || '').replace(/```/g, '').trim();
-        keys = bloque.split('\n').map((s) => s.trim()).filter((s) => /^THEYWARE-/.test(s));
-      }
-      if (!keys.length) return interaction.editReply({ content: '⚠️ no encontré las keys en el mensaje.', components: [] }).catch(() => {});
-
-      const lines = [];
-      const fallos = [];
-      let rolOk = true;
-      let dmOk = true;
-      let hasta = 'sin límite';
-      for (const k of keys) {
-        try {
-          const record = await pwf.getKey(k).then((r) => r.key);
-          const res = await keyroles.bind(client, record, user.id, { username: user.username });
-          const cuando = res.endMs ? `hasta ${keyroles.fmtDate(res.endMs)} (<t:${Math.floor(res.endMs / 1000)}:R>)` : 'sin límite';
-          lines.push(`\`${k}\` → ${user} · ${cuando} · rol ${res.rol ? '✅' : '❌'} · dm ${res.dmOk ? '✅' : '❌'}`);
-          if (!res.rol) { rolOk = false; fallos.push(`${k}: rol → ${(res.problemas[0] || 'no se pudo').slice(0, 150)}`); }
-          if (!res.dmOk) { dmOk = false; fallos.push(`${k}: dm → ${res.dmError.slice(0, 150)}`); }
-          if (res.endMs) hasta = `${keyroles.fmtDate(res.endMs)} (<t:${Math.floor(res.endMs / 1000)}:R>)`;
-        } catch (err) {
-          fallos.push(`${k}: ${err.message}`);
-          console.error('[keyuser] fallo al dar buyer:', err.message);
-        }
+      // posicion dentro de la categoria: alta arriba del todo (1), media despues (2),
+      // baja al final del todo. Discord usa un unico espacio de posiciones por
+      // tipo de canal, asi que ordenamos los hermanos y calculamos.
+      try {
+        const siblings = channel.guild.channels.cache
+          .filter((c) => c.parentId === channel.parentId && c.isTextBased?.())
+          .sort((a, b) => a.rawPosition - b.rawPosition);
+        let targetPos;
+        if (prioridad === 'alta') targetPos = 1;
+        else if (prioridad === 'media') targetPos = 2;
+        else targetPos = siblings.size + 1; // al final
+        if (channel.rawPosition !== targetPos) await channel.setPosition(targetPos);
+      } catch (err) {
+        console.error('[ticket-prio] setPosition fallo:', err.message);
       }
 
+      const icono = { alta: '🔴', media: '🟡', baja: '🟢' }[prioridad] || '⚪';
       const embed = new EmbedBuilder()
-        .setTitle(fallos.length ? '⚠️ Rol buyer con avisos' : '✅ Rol buyer activado')
-        .setColor(fallos.length ? 0xed4245 : 0x57f287)
-        .setDescription(lines.join('\n') || 'sin cambios')
-        .setFooter({ text: 'el rol se quita solo cuando acabe la cuenta atrás' });
-      if (fallos.length) embed.addFields({ name: 'Fallos', value: fallos.join('\n').slice(0, 1000) });
-
-      // log de la asignacion en el canal de keys
-      const buyerMember = await interaction.guild.members.fetch(user.id).catch(() => null);
-      keylog
-        .keyAssigned({
-          guild: interaction.guild,
-          staff: interaction.user,
-          staffMember: interaction.member,
-          buyer: user,
-          buyerMember,
-          keys,
-          hasta,
-          rolOk,
-          dmOk,
-          avisos: fallos,
-        })
-        .catch((err) => console.error('[keylog] asignar:', err.message));
-
-      return interaction.editReply({ content: ' ', embeds: [embed], components: [] }).catch(() => {});
-    }
-
-    // giveaway buttons
-    if (interaction.isButton() && interaction.customId.startsWith('gw_')) {
-      const handled = await giveaway.handleButton(interaction).catch((err) => {
-        console.error('giveaway button error:', err.message);
-        return false;
-      });
-      if (handled) return;
+        .setTitle('Prioridad del ticket actualizada')
+        .setDescription(`${icono} Prioridad: **${prioridad.toUpperCase()}** — puesta por ${interaction.user}.`)
+        .setColor({ alta: 0xED4245, media: 0xFEE75C, baja: 0x57F287 }[prioridad] || 0x5865F2);
+      return interaction.reply({ embeds: [embed] });
     }
 
     // afk toggle buttons
@@ -766,43 +731,10 @@ client.on('messageCreate', async (msg) => {
   // ----- ticket inactivity tracking -----
   trackMessage(msg.channel, member, WHITELIST_ROLE_ID, null);
 
-  // ----- niveles (no cuenta comandos ni canales de tickets) -----
-  if (!msg.content.startsWith(PREFIX) && msg.channel.parentId !== TICKET_CATEGORY_ID) {
-    const res = levels.addMessage(msg.author.id, msg.content);
-    if (res && res.levelUp) {
-      const p = levels.progress(res.user);
-      const reached = res.to >= levels.REWARD_LEVEL && !res.user.rewardClaimed;
+  // ----- niveles: SISTEMA ELIMINADO -----
 
-      const embed = new EmbedBuilder()
-        .setAuthor({
-          name: msg.author.username,
-          iconURL: msg.author.displayAvatarURL({ size: 128 }),
-        })
-        .setTitle(reached ? '🎁 ¡RECOMPENSA DESBLOQUEADA!' : '⬆️ ¡Subida de nivel!')
-        .setDescription(
-          reached
-            ? `${msg.author} ha alcanzado el **nivel ${res.to}**
-
-` +
-              `🏆 **2 semanas de key** del producto <#1571415999163404298>
-` +
-              `_Abre un ticket para reclamarla._`
-            : `${msg.author} ha subido al **nivel ${res.to}**
-
-` +
-              `**XP:** ${res.user.xp} · **Mensajes:** ${res.user.messages}
-` +
-              `Siguiente nivel: ${p.into}/${p.need} ${levels.bar(p.percent)}`
-        )
-        .setColor(reached ? 0xF1C40F : 0x5865F2)
-        .setTimestamp();
-
-      msg.channel.send({ embeds: [embed] }).catch(() => {});
-    }
-  }
-
-  // ----- anti-bot trap channel -----
-  if (msg.channel.id === ANTI_BOT_CHANNEL_ID) {
+  // ----- canales anti-bot (trampa + los que anade /antibot setup) -----
+  if (antiBotChannels.has(msg.channel.id)) {
     const content = msg.content || '(no text)';
     const createdAt = new Date();
     const isAdmin = member && member.permissions.has(PermissionFlagsBits.Administrator);
