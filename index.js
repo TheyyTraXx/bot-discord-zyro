@@ -75,7 +75,22 @@ for (const nivel of ['log', 'warn', 'error']) {
   };
 }
 
+// En algunos despliegues (Render incluido) la salida a los WebSocket de Discord
+// tiene que ir por el proxy corporativo. DISCORD_PROXY admite `http://ip:puerto`
+// o el formato de Render `http://usuario:clave@host:puerto`.
+const restOptions = {};
+if (process.env.DISCORD_PROXY) {
+  try {
+    const { HttpsProxyAgent } = require('https-proxy-agent');
+    restOptions.agent = new HttpsProxyAgent(process.env.DISCORD_PROXY);
+    console.log('[proxy] usando DISCORD_PROXY para el gateway');
+  } catch (err) {
+    console.error('[proxy] no pude cargar https-proxy-agent:', err.message);
+  }
+}
+
 const client = new Client({
+  rest: restOptions,
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
