@@ -52,9 +52,15 @@ module.exports = {
       new ButtonBuilder().setCustomId('open_ticket_support').setLabel('Support').setStyle(ButtonStyle.Primary).setEmoji('🛠️'),
     );
 
-    const panel = await canal.send({ embeds: [embed], components: [row] }).catch((err) => null);
-    if (!panel) {
-      return interaction.editReply({ content: `⚠️ no puedo escribir en <#${canal.id}> — revisa mis permisos ahí.` });
+    const panel = await canal.send({ embeds: [embed], components: [row] }).catch((err) => ({ _err: err }));
+    if (!panel || panel._err) {
+      const e = panel?._err;
+      const motivo = e ? `(código ${e.code ?? '?'}: ${e.message})` : '(motivo desconocido)';
+      return interaction.editReply({
+        content:
+          `⚠️ no pude publicar el panel en <#${canal.id}> ${motivo}.\n` +
+          `Solución: permisos del canal → mi rol → **Enviar mensajes** activado (o quita el deny de @everyone).`,
+      });
     }
     try { await panel.pin(); } catch {}
     return interaction.editReply({ content: `✅ panel de tickets publicado en <#${canal.id}>.` });

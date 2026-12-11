@@ -149,6 +149,8 @@ async function bind(client, record, userId, opts) {
   const endMs = opts.endMs || (record.lifetime ? null : created + duration * day);
 
   bindings[key] = { userId, createdAt: created, expiresAt: endMs, duration, lifetime: !!record.lifetime };
+  const expired = endMs && endMs <= now;
+  if (expired) bindings[key].notified = true; // ya vencida: no reavisar tras cada reinicio
   save();
 
   const note = buildNote(record, userId, endMs, duration);
@@ -160,27 +162,33 @@ async function bind(client, record, userId, opts) {
 
   // rol buyer en todos los servidores donde este el usuario; se devuelve el
   // resultado real para poder avisar en Discord si falla (permisos, jerarquia...)
+  // Si la key ya esta vencida NO se re-anade: antes cada reinicio lo volvia a
+  // poner y un minuto despues se quitaba + DM, en bucle.
   let ok = false;
   const problemas = [];
-  for (const guild of client.guilds.cache.values()) {
-    const member = await guild.members
-      .fetch({ user: userId, force: true })
-      .catch((err) => {
+  if (expired && !opts.force) {
+    console.log(`[keyroles] key ${key} ya vencida: no re-anado el rol buyer`);
+  } else {
+    for (const guild of client.guilds.cache.values()) {
+      const member = await guild.members
+        .fetch({ user: userId, force: true })
+        .catch((err) => {
+          problemas.push(`${guild.name}: ${err.message}`);
+          return null;
+        });
+      if (!member) continue;
+      if (member.roles.cache.has(BUYER_ROLE_ID)) {
+        ok = true;
+        continue;
+      }
+      try {
+        await member.roles.add(BUYER_ROLE_ID, `buyer: key ${key}`);
+        ok = true;
+        console.log(`[keyroles] rol buyer dado a ${member.user.tag} (${key})`);
+      } catch (err) {
         problemas.push(`${guild.name}: ${err.message}`);
-        return null;
-      });
-    if (!member) continue;
-    if (member.roles.cache.has(BUYER_ROLE_ID)) {
-      ok = true;
-      continue;
-    }
-    try {
-      await member.roles.add(BUYER_ROLE_ID, `buyer: key ${key}`);
-      ok = true;
-      console.log(`[keyroles] rol buyer dado a ${member.user.tag} (${key})`);
-    } catch (err) {
-      problemas.push(`${guild.name}: ${err.message}`);
-      console.error('[keyroles] no pude dar el rol:', err.message);
+        console.error('[keyroles] no pude dar el rol:', err.message);
+      }
     }
   }
 
