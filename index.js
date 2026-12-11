@@ -73,7 +73,7 @@ const client = new Client({
 // ---------- diagnostico del gateway ----------
 // Se guarda el ultimo fallo en memoria para poder verlo desde /health sin
 // depender de los logs del panel.
-const gwDiag = { error: null, close: null, reconnect: 0 };
+const gwDiag = { error: null, close: null, reconnect: 0, loginError: null, intentos: 0 };
 client.on('error', (err) => {
   gwDiag.error = err.message;
   console.error('[gateway] error:', err.message);
@@ -950,6 +950,8 @@ async function loginWithRetry(attempt = 1) {
     await client.login(process.env.TOKEN);
     console.log(`[login] conectado como ${client.user.tag}`);
   } catch (err) {
+    gwDiag.loginError = err.message;
+    gwDiag.intentos = attempt;
     console.error(`[login] intento ${attempt} fallido: ${err.message}`);
     const tokenError = /token|unauthorized|invalid|401/i.test(err.message || '');
     if (tokenError || attempt >= 5) {
