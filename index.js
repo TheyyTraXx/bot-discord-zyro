@@ -99,6 +99,9 @@ client.on('shardDisconnect', (event, id) => {
   gwDiag.close = event && event.code ? `${event.code} ${event.reason || ''}`.trim() : 'sin code';
   console.warn(`[gateway] shard ${id} desconectado (code ${event && event.code}); discord.js reintentara`);
 });
+client.on('debug', (m) => {
+  if (/gateway|shard|heartbeat|ready|identify|zlib|websocket/i.test(m)) console.log('[dbg]', m);
+});
 client.on('shardReconnecting', (id) => {
   gwDiag.reconnect += 1;
   console.log(`[gateway] shard ${id} reconectando`);
@@ -1024,7 +1027,7 @@ app.get('/health', (req, res) =>
     start: new Date(Date.now() - process.uptime() * 1000).toISOString(),
     ws: client.ws.status,
     gw: gwDiag,
-    log: logBuffer.slice(-15),
+    log: logBuffer.slice(-30),
     autoping: {
       url: KEEP_ALIVE_URL,
       cadaMin: KEEP_ALIVE_INTERVAL / 60000,
