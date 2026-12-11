@@ -100,7 +100,7 @@ client.on('shardDisconnect', (event, id) => {
   console.warn(`[gateway] shard ${id} desconectado (code ${event && event.code}); discord.js reintentara`);
 });
 client.on('debug', (m) => {
-  if (/gateway|shard|heartbeat|ready|identify|zlib|websocket/i.test(m)) console.log('[dbg]', m);
+  if (/gateway|shard|heartbeat|ready|identify|zlib|websocket|connect|socket|clos|err/i.test(m)) console.log('[dbg]', m);
 });
 client.on('shardReconnecting', (id) => {
   gwDiag.reconnect += 1;
