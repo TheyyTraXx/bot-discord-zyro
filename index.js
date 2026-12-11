@@ -950,7 +950,33 @@ async function loginWithRetry(attempt = 1) {
   }
 }
 
-loginWithRetry();
+// Guardia de instancia unica: Discord solo mantiene una sesion de gateway por
+// token. Si otro despliegue ya esta conectado, este proceso se queda sirviendo
+// /health sin loguearse para no tirar al que ya funciona (se pelean y ninguno
+// queda arriba). Se desactiva con GUARD_URL='' si hace falta forzar el login.
+const GUARD_URL =
+  process.env.GUARD_URL !== undefined
+    ? process.env.GUARD_URL
+    : process.env.KEEP_ALIVE_URL || 'https://bot-de-discord-vf3x.onrender.com/health';
+
+async function otroInstanciaViva() {
+  if (!GUARD_URL) return false;
+  try {
+    const res = await fetch(GUARD_URL, { signal: AbortSignal.timeout(15000) });
+    const j = await res.json();
+    return Boolean(j && j.discordReady);
+  } catch {
+    return false;
+  }
+}
+
+(async () => {
+  if (await otroInstanciaViva()) {
+    console.warn(`[guard] otra instancia ya esta conectada en ${GUARD_URL}; no me logueo`);
+    return;
+  }
+  loginWithRetry();
+})();
 
 // health endpoint
 // contadores del autoping (se ven en /health para comprobar que el bot se
