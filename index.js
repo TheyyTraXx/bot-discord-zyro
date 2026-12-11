@@ -61,6 +61,20 @@ async function logBot(client, text) {
 }
 const PREFIX = '!';
 
+// Buffer circular de consola: los ultimos mensajes se sirven en /health para
+// poder diagnosticar sin acceso a los logs del panel de Render.
+const logBuffer = [];
+for (const nivel of ['log', 'warn', 'error']) {
+  const original = console[nivel].bind(console);
+  console[nivel] = (...args) => {
+    try {
+      logBuffer.push(`${new Date().toISOString().slice(11, 19)} ${nivel} ${args.map(String).join(' ')}`.slice(0, 300));
+      if (logBuffer.length > 40) logBuffer.shift();
+    } catch {}
+    original(...args);
+  };
+}
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -68,6 +82,9 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
   ],
+  // Sin esto el bot puede aparecer desconectado en Discord aunque el gateway
+  // este arriba: la presencia solo se envia si se declara.
+  presence: { status: 'online', activities: [{ name: '!help', type: 0 }] },
 });
 
 // ---------- diagnostico del gateway ----------
@@ -1007,6 +1024,7 @@ app.get('/health', (req, res) =>
     start: new Date(Date.now() - process.uptime() * 1000).toISOString(),
     ws: client.ws.status,
     gw: gwDiag,
+    log: logBuffer.slice(-15),
     autoping: {
       url: KEEP_ALIVE_URL,
       cadaMin: KEEP_ALIVE_INTERVAL / 60000,
